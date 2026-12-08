@@ -117,6 +117,7 @@ import {
   runningItems,
   settingsHtml,
   subIssuesHtml,
+  surfaceItems,
   tabsHtml,
   workspaceItems,
   type Agent,
@@ -127,6 +128,7 @@ import {
   type SubsMode,
   type RunningAgent,
   type SendNote,
+  type Surface,
   type WorkspaceOption
 } from './view'
 import { back, canBack, canForward, current, currentId, forward, LIST, previous, prune, push, startHistory, type Entry, type History, type Page } from './history'
@@ -145,7 +147,7 @@ function linksFrom(text: string): { urls: string[]; bad: string | null } {
 export type Mode = 'panel' | 'board'
 
 /** Persisted view preferences; `tabLayout` is the large view's own, so switching it leaves the panel alone. */
-type Ui = { filter: Filter; appearance: 'light' | 'auto'; scope: Scope; layout: Layout; tabLayout: Layout; agent: Agent; subs: SubsMode }
+type Ui = { filter: Filter; appearance: 'light' | 'auto'; scope: Scope; layout: Layout; tabLayout: Layout; agent: Agent; surface: Surface; subs: SubsMode }
 /** Menus that float under a typed field, which keeps focus and handles its own keys. */
 const fieldMenu = (name: string | undefined): boolean => name === 'project' || name === 'parent'
 const UI_KEY = 'ui'
@@ -162,6 +164,7 @@ function parseUi(value: unknown): Ui {
     layout: r.layout === 'board' ? 'board' : 'list',
     tabLayout: r.tabLayout === 'list' ? 'list' : 'board',
     agent: AGENTS.find((a) => a === r.agent) ?? 'omp',
+    surface: r.surface === 'chat' ? 'chat' : 'cli',
     subs: r.subs === 'parent' ? 'parent' : 'status'
   }
 }
@@ -408,6 +411,7 @@ export function startApp(mode: Mode, notes?: NotesNav): void {
       return { items: todo ? recentItems(todo, recent ?? [], Date.now()) : [], current: '' }
     }
     if (name === 'send-session') return { items: runningItems(running ?? []), current: '' }
+    if (name === 'surface') return { items: surfaceItems(), current: ui.surface }
     if (name === 'parent') {
       const todo = selected()
       const typed = detailsView.querySelector<HTMLInputElement>('#d-parent-find')?.value ?? ''
@@ -645,6 +649,7 @@ export function startApp(mode: Mode, notes?: NotesNav): void {
           workspaces: workspaceList?.workspaces ?? null,
           workspaceId: startWorkspace(),
           agent: ui.agent,
+          surface: ui.surface,
           starting: startingId === todo.id,
           recent,
           menu,
@@ -1539,6 +1544,8 @@ export function startApp(mode: Mode, notes?: NotesNav): void {
       priority = parsePriority(value)
     } else if (name === 'agent') {
       saveUi({ agent: parseUi({ agent: value }).agent })
+    } else if (name === 'surface' && value !== ui.surface) {
+      saveUi({ surface: parseUi({ surface: value }).surface })
     } else if (name === 'workspace' && value !== startWorkspace()) {
       startIn = value
       recent = null
@@ -1756,7 +1763,7 @@ export function startApp(mode: Mode, notes?: NotesNav): void {
         if (!todo || !workspaceId || startingId) break
         startingId = todo.id
         render()
-        const started = orca.plugin.request('todos.start', { id: todo.id, workspaceId, agent: ui.agent })
+        const started = orca.plugin.request('todos.start', { id: todo.id, workspaceId, agent: ui.agent, surface: ui.surface })
         run(
           started.finally(() => {
             startingId = null

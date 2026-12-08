@@ -426,6 +426,7 @@ const panel = (over: Partial<AgentPanel>): AgentPanel => ({
   ],
   workspaceId: 'ws1',
   agent: 'omp',
+  surface: 'cli',
   starting: false,
   recent: null,
   menu: null,
@@ -453,11 +454,12 @@ test('details: the Agent section lists sessions with Open and unlink, then Start
   const t = todo({ id: 'a', sessions: [session({ at: 0 }), session({ terminalId: null, sessionId: 's2', state: 'waiting', agent: 'codex', branch: null })] })
   assert.match(detailsHtml(t, 'panel'), /<span class="prop-name">Agent<\/span><div class="prop-value agent-edit" id="d-agent"><\/div>/)
   const html = detailsAgentHtml(t, panel({}), 5 * 60_000)
-  assert.deepEqual(actions(html), ['session-open', 'session-unlink', 'session-open', 'session-unlink', 'menu', 'menu', 'session-start', 'menu', 'menu', 'copy-handoff'])
+  assert.deepEqual(actions(html), ['session-open', 'session-unlink', 'session-open', 'session-unlink', 'menu', 'menu', 'menu', 'session-start', 'menu', 'menu', 'copy-handoff'])
   assert.match(html, /agent-dot is-working.*Claude<\/span><span class="session-state">Working<\/span><\/span><span class="session-sub">web · feat\/login · 5m ago</)
   assert.match(html, /agent-dot is-waiting.*Codex<\/span><span class="session-state">Waiting for you<\/span><\/span><span class="session-sub">web · 5m ago</)
   assert.match(html, /data-action="session-unlink" data-id="a" data-key="s2"/)
   assert.match(html, /class="menu agent-pick" data-menu="agent">.*<span class="menu-button-label">omp<\/span>/)
+  assert.match(html, /class="menu surface-pick" data-menu="surface">.*<span class="menu-button-label">CLI<\/span>/)
   assert.match(html, /class="menu workspace-pick" data-menu="workspace">.*<span class="menu-button-label">web<\/span>/)
   assert.match(html, /data-action="session-start" data-id="a">.*Start<\/button>/)
   assert.match(html, /class="menu link-pick" data-menu="link-session">.*Link a past session/)
@@ -468,6 +470,11 @@ test('details: the Agent section lists sessions with Open and unlink, then Start
   assert.deepEqual(picks(workspaceMenu), ['workspace:ws1', 'workspace:ws2'])
   assert.deepEqual(selectedPicks(workspaceMenu), ['ws1'])
   assert.match(workspaceMenu, /<span class="menu-label">api<\/span><span class="menu-hint">main<\/span>/)
+  const surfaceMenu = detailsAgentHtml(t, panel({ menu: { name: 'surface', active: 0 } }), 0)
+  assert.deepEqual(picks(surfaceMenu), ['surface:cli', 'surface:chat'])
+  assert.deepEqual(selectedPicks(surfaceMenu), ['cli'])
+  assert.match(surfaceMenu, /<span class="menu-label">Chat<\/span><span class="menu-hint">Orca Chat UI<\/span>/)
+  assert.match(detailsAgentHtml(t, panel({ surface: 'chat' }), 0), /class="menu surface-pick" data-menu="surface">.*<span class="menu-button-label">Chat<\/span>/)
   assert.deepEqual(picks(detailsAgentHtml(t, panel({ menu: { name: 'agent', active: 0 } }), 0)), ['agent:omp', 'agent:claude', 'agent:codex', 'agent:opencode', 'agent:cursor'])
 
   const recent = [

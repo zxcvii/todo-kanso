@@ -81,7 +81,7 @@ export const GUIDE_SECTIONS: readonly Section[] = [
     title: 'Working with agents',
     lead: 'Every to-do has an address such as `WEB-12`; click it in the details to copy it. Under **Agent** in the details:',
     items: [
-      '**Start** opens an agent in a workspace with the to-do as its prompt.',
+      '**Start** opens an agent in a workspace with the to-do as its prompt; pick **Chat** to open it in Orca’s Chat UI, or **CLI** for a terminal. Chats need Orca’s CLI, as Send to session does.',
       '**Link a past session** ties in one you already ran, from Agent Session History or an Orca chat.',
       '**Send to session** hands the to-do to a running agent: pasted into a terminal agent’s prompt (another workspace is shown first), or posted into an Orca chat. Chats come from Orca’s CLI, so without it the menu lists terminals only.',
       '**Copy for agent** copies the same hand-off for anywhere else.',

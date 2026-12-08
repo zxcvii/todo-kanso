@@ -165,6 +165,65 @@ test('starting an agent launches it with the to-do as its prompt, and its status
   assert.deepEqual(worker.refusals, [])
 })
 
+test('starting a chat launches it through Orca’s CLI with --surface chat, and links the chat', async () => {
+  const dir = await mkdtemp(`${tmpdir()}/kanso-launch-`)
+  const log = `${dir}/launch.txt`
+  const script = `${dir}/orca`
+  await writeFile(
+    script,
+    `#!/bin/sh
+printf '%s\\n' "$@" > '${log}'
+printf '%s\\n' '{"ok":true,"result":{"outcome":{"kind":"structured","handle":"chat_9","sessionId":"chat_9"},"receipt":{"detail":"opened as a chat"},"worktreeId":"wt1"}}'
+`
+  )
+  await chmod(script, 0o755)
+  process.env.ORCA_TODO_KANSO_CLI = script
+  try {
+    worker = await mountWorker(workerModule, {
+      host: mockHost({ results: { 'workspace.list': WORKSPACES, 'agent.launch': { terminalId: 'term_1' } } })
+    })
+    const added = (await worker.request('todos.add', { text: 'Fix login acme/web#7' })) as Todo
+    const started = (await worker.request('todos.start', { id: added.id, workspaceId: 'wt1', agent: 'opencode', surface: 'chat' })) as Todo
+    assert.equal(
+      await readFile(log, 'utf8'),
+      [
+        'agent',
+        'launch',
+        '--agent',
+        'opencode',
+        '--worktree',
+        'path:/src/web',
+        '--surface',
+        'chat',
+        '--prompt',
+        'Fix login\n\nLinks:\n- https://github.com/acme/web/issues/7',
+        '--json',
+        ''
+      ].join('\n')
+    )
+    assert.deepEqual(worker.host.callsOf('agent.launch'), [], 'the host API opens terminals only')
+    assert.equal(started.status, 'doing')
+    assert.deepEqual(
+      started.sessions.map(({ at: _, ...s }) => s),
+      [{ workspaceId: 'wt1', workspace: 'web', branch: 'feat', agent: 'opencode', terminalId: null, chatId: 'chat_9', sessionId: null, state: 'working' }]
+    )
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    process.env.ORCA_TODO_KANSO_CLI = 'off'
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('starting a chat needs a workspace on this computer', async () => {
+  const remote = { workspaces: [{ ...WORKSPACES.workspaces[0], hostId: 'ssh:box' }], truncated: false }
+  worker = await mountWorker(workerModule, { host: mockHost({ results: { 'workspace.list': remote } }) })
+  const added = (await worker.request('todos.add', { text: 'A' })) as Todo
+  await assert.rejects(
+    worker.request('todos.start', { id: added.id, workspaceId: 'wt1', agent: 'claude', surface: 'chat' }),
+    (e: unknown) => e instanceof Error && 'code' in e && e.code === 'invalid_params' && /on this computer/.test(e.message)
+  )
+})
+
 test('an agent already running claims a to-do; its workspace is found even under another id', async () => {
   const agents = {
     agents: [{ terminalId: 'term_9', title: null, agent: 'codex', state: 'blocked', stateStartedAt: 1, sessionId: 's9' }]
@@ -232,6 +291,7 @@ test('session requests refuse bad input, and a denied permission says so', async
   for (const [name, input] of [
     ['todos.start', { id: 'a', agent: 'claude' }],
     ['todos.start', { id: 'missing', workspaceId: 'wt1', agent: 'claude' }],
+    ['todos.start', { id: 'a', workspaceId: 'wt1', agent: 'claude', surface: 'tmux' }],
     ['todos.claim', { id: 'a', workspace: 'wt1' }],
     ['todos.linkSession', { id: 'a' }],
     ['todos.unlinkSession', { id: 'a', key: 'nope' }],

@@ -731,13 +731,52 @@ export default function activate(orca: OrcaWorkerApi): void {
     return [...past, ...chatsPast].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20)
   })
 
+  /**
+   * Starts `agent` as an Orca Chat UI chat through the CLI: the host API launches terminals only.
+   * A launch Orca cannot make a chat falls back to a terminal, which is linked instead.
+   */
+  const startChat = async (
+    id: string,
+    todo: Todo,
+    workspaceId: string,
+    row: HostResult<'workspace.list'>['workspaces'][number],
+    agent: string,
+    workspace: { name: string; branch: string | null }
+  ): Promise<Todo> => {
+    if (row.hostId !== null && row.hostId !== 'local') {
+      throw invalid('Starting a chat needs a workspace on this computer; choose CLI to start a terminal agent')
+    }
+    const launched = fields(
+      await cliResult(
+        ['agent', 'launch', '--agent', agent, '--worktree', `path:${row.path}`, '--surface', 'chat', '--prompt', agentPrompt(todo)],
+        `start ${agent} as a chat in ${workspace.name}`
+      )
+    )
+    const outcome = fields(launched.outcome)
+    const handle = typeof outcome.handle === 'string' ? outcome.handle : ''
+    if (outcome.kind === 'structured') {
+      const chatId = typeof outcome.sessionId === 'string' && outcome.sessionId ? outcome.sessionId : handle
+      if (!chatId) throw Object.assign(new Error('Orca did not say which chat started; open it and link the session instead'), { code: 'action_failed' })
+      chats = null
+      return link(id, { workspaceId, workspace: workspace.name, branch: workspace.branch, agent, terminalId: null, chatId, sessionId: null, state: 'working' })
+    }
+    if (!handle) throw Object.assign(new Error('Orca did not say where the agent started; open it and link the session instead'), { code: 'action_failed' })
+    return link(id, { workspaceId, workspace: workspace.name, branch: workspace.branch, agent, terminalId: handle, chatId: null, sessionId: null, state: 'working' })
+  }
+
   orca.panels.handle('todos.start', async (input) => {
     const id = idOf(input)
     const workspaceId = textOf(input, 'workspaceId', 'a workspace id from workspaces.list')
     const agent = textOf(input, 'agent', 'an agent name, such as "claude" or "codex"')
+    const surface = optionalText(input, 'surface') ?? 'cli'
+    if (surface !== 'cli' && surface !== 'chat') throw invalid('surface must be "cli" or "chat"')
     const todo = await todoOf(id)
-    const workspace = (await workspaces()).find((w) => w.id === workspaceId)
-    if (!workspace) throw invalid(`no workspace with id ${workspaceId}; pick one from workspaces.list`)
+    const rows = (await host('list workspaces', orca.host.call('workspace.list'))).workspaces
+    const row = rows.find((w) => w.id === workspaceId)
+    if (!row) throw invalid(`no workspace with id ${workspaceId}; pick one from workspaces.list`)
+    // A worktree's own name is its branch; its project names it apart from the project's other worktrees.
+    const workspace = { name: row.project ?? row.name, branch: row.branch }
+    if (surface === 'chat') return startChat(id, todo, workspaceId, row, agent, workspace)
     const { terminalId } = await host(
       `start ${agent} in ${workspace.name}`,
       orca.host.call('agent.launch', { workspaceId, agent, prompt: agentPrompt(todo) })

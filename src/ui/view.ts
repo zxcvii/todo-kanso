@@ -161,6 +161,10 @@ export const projectChip = (name: string, colors: Colors = {}): string =>
 /** Agents the Start menu offers, `omp` first. */
 export const AGENTS = ['omp', 'claude', 'codex', 'opencode', 'cursor'] as const
 export type Agent = (typeof AGENTS)[number]
+/** Where Start runs the agent: a CLI terminal, or Orca's Chat UI. */
+export const SURFACES = ['cli', 'chat'] as const
+export type Surface = (typeof SURFACES)[number]
+export const SURFACE_NAME: Record<Surface, string> = { cli: 'CLI', chat: 'Chat' }
 const AGENT_NAME: Record<Agent, string> = { omp: 'omp', claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor' }
 export function agentName(agent: string | null): string {
   const known = AGENTS.find((a) => a === agent)
@@ -1088,6 +1092,7 @@ export type AgentPanel = {
   workspaces: readonly WorkspaceOption[] | null
   workspaceId: string | null
   agent: Agent
+  surface: Surface
   starting: boolean
   recent: readonly PastSession[] | null
   menu: { name: string; active: number } | null
@@ -1101,6 +1106,10 @@ export const workspaceItems = (workspaces: readonly WorkspaceOption[]): MenuItem
   workspaces.map((w) => ({ value: w.id, label: w.name, ...(w.branch && w.branch !== w.name ? { hint: w.branch } : {}) }))
 
 export const agentItems = (): MenuItem[] => AGENTS.map((a) => ({ value: a, label: agentName(a) }))
+
+/** Where Start runs the agent, with what each means. */
+export const surfaceItems = (): MenuItem[] =>
+  SURFACES.map((s) => ({ value: s, label: SURFACE_NAME[s], hint: s === 'cli' ? 'terminal' : 'Orca Chat UI' }))
 
 /** Past sessions not linked yet. */
 export const recentItems = (todo: Todo, recent: readonly PastSession[], now: number): MenuItem[] =>
@@ -1152,7 +1161,7 @@ export function detailsAgentHtml(todo: Todo, p: AgentPanel, now: number): string
   const workspace = p.workspaces?.find((w) => w.id === p.workspaceId)
   const workspaceLabel = workspace ? esc(workspace.name) : p.workspaces === null ? 'Loading…' : 'No workspace'
   const items = workspaceItems(p.workspaces ?? [])
-  const start = `<div class="agent-start">${menuHtml('agent', esc(agentName(p.agent)), agentItems(), p.agent, open('agent'), active('agent'), 'agent-pick', 'Agent')}<span class="agent-in">in</span>${menuHtml('workspace', workspaceLabel, items, p.workspaceId ?? '', open('workspace'), active('workspace'), 'workspace-pick', 'Workspace', p.workspaces === null ? 'Loading…' : 'No workspaces open in Orca')}</div>`
+  const start = `<div class="agent-start">${menuHtml('agent', esc(agentName(p.agent)), agentItems(), p.agent, open('agent'), active('agent'), 'agent-pick', 'Agent')}<span class="agent-in">as</span>${menuHtml('surface', SURFACE_NAME[p.surface], surfaceItems(), p.surface, open('surface'), active('surface'), 'surface-pick', 'Start as')}<span class="agent-in">in</span>${menuHtml('workspace', workspaceLabel, items, p.workspaceId ?? '', open('workspace'), active('workspace'), 'workspace-pick', 'Workspace', p.workspaces === null ? 'Loading…' : 'No workspaces open in Orca')}</div>`
   const startButton = `<button class="start-btn" type="button" data-action="session-start" data-id="${id}"${p.starting || !workspace ? ' disabled' : ''}>${PLAY_ICON}${p.starting ? 'Starting…' : 'Start'}</button>`
   const link = menuHtml(
     'link-session',

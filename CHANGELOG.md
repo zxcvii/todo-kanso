@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- **Start in a chat**: **Start** can open the agent in Orca's **Chat** UI instead of a CLI terminal. Pick **Chat** or **CLI** beside the agent and workspace; the choice is remembered. Chats launch through Orca's CLI (`orca agent launch --surface chat`), and a launch that falls back to a terminal links that terminal instead.
 - **Send to a chat**: **Send to session** and **Link a past session** now include agents running as an Orca **chat** (Chat UI), which have no terminal. A to-do sent to a chat is posted there as your message and linked to it; clicking the linked chat opens its workspace.
 - `todos.send` takes `chatId` (or `terminalId`), `agents.running` lists chats beside terminal agents, and `sessions.recent` adds each chat with `chat: true`. A chat carries Orca's own id, so `todos.linkSession`, `sessions.open` and `todos.unlinkSession` take that id as `sessionId`/`key`.
 
