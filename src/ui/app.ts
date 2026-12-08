@@ -187,7 +187,8 @@ function parseRecent(value: unknown): PastSession[] {
         agent: typeof r.agent === 'string' ? r.agent : '',
         title: typeof r.title === 'string' ? r.title : '',
         updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : 0,
-        running: r.running === true
+        running: r.running === true,
+        chat: r.chat === true
       }
     ]
   })
@@ -227,10 +228,13 @@ function parseSummary(value: unknown): RefreshSummary {
 function parseRunning(value: unknown): RunningAgent[] {
   return (Array.isArray(value) ? value : []).flatMap((item: unknown): RunningAgent[] => {
     const r = fieldsOf(item)
-    if (typeof r.terminalId !== 'string' || !isAgentState(r.state)) return []
+    const terminalId = typeof r.terminalId === 'string' && r.terminalId ? r.terminalId : null
+    const chatId = typeof r.chatId === 'string' && r.chatId ? r.chatId : null
+    if ((!terminalId && !chatId) || !isAgentState(r.state)) return []
     return [
       {
-        terminalId: r.terminalId,
+        terminalId,
+        chatId,
         agent: typeof r.agent === 'string' ? r.agent : null,
         title: typeof r.title === 'string' ? r.title : null,
         state: r.state,
@@ -767,14 +771,16 @@ export function startApp(mode: Mode, notes?: NotesNav): void {
     )
   }
 
-  /** Pastes the hand-off into a running agent; the worker links the session. */
-  function send(todo: Todo, terminalId: string): void {
+  /** Sends the hand-off to a running agent — a chat through Orca's CLI, a terminal by paste; the worker links the session. */
+  function send(todo: Todo, target: string): void {
     const load = agentLoads
-    const name = agentName(running?.find((a) => a.terminalId === terminalId)?.agent ?? null)
+    const agent = running?.find((a) => (a.chatId ?? a.terminalId) === target)
+    const name = agent?.chatId ? agent.title?.trim() || agentName(agent.agent ?? null) : agentName(agent?.agent ?? null)
+    const request: Record<string, string> = agent?.chatId ? { id: todo.id, chatId: agent.chatId } : { id: todo.id, terminalId: target }
     sendingId = todo.id
     render()
     orca.plugin
-      .request('todos.send', { id: todo.id, terminalId })
+      .request('todos.send', request)
       .then(
         () => load === agentLoads && say(`Sent to ${name}`, false),
         (error: unknown) => load === agentLoads && say(error instanceof Error ? error.message : `Could not send to ${name}.`, true)

@@ -64,6 +64,7 @@ const session = (over: Partial<Session>): Session => ({
   branch: 'main',
   agent: 'claude',
   terminalId: null,
+  chatId: null,
   sessionId: null,
   state: null,
   at: 0,

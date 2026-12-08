@@ -5,6 +5,10 @@ import type { Todo } from './model'
 import { defaultProjectColor, type ProjectInfo } from './projects'
 import * as workerModule from './worker'
 
+
+// These tests mock the host, so the worker must not reach a real Orca's CLI for its chats.
+process.env.ORCA_TODO_KANSO_CLI = 'off'
+
 let worker: TestWorker | undefined
 let dir: string | undefined
 afterEach(async () => {

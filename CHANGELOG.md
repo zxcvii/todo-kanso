@@ -2,6 +2,17 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Send to a chat**: **Send to session** and **Link a past session** now include agents running as an Orca **chat** (Chat UI), which have no terminal. A to-do sent to a chat is posted there as your message and linked to it; clicking the linked chat opens its workspace.
+- `todos.send` takes `chatId` (or `terminalId`), `agents.running` lists chats beside terminal agents, and `sessions.recent` adds each chat with `chat: true`. A chat carries Orca's own id, so `todos.linkSession`, `sessions.open` and `todos.unlinkSession` take that id as `sessionId`/`key`.
+
+### Changed
+
+- Chats are read and messaged through Orca's CLI (`orca agent list`, `orca agent send`), found beside the app or with `ORCA_CLI_BIN_DIR`. Without a CLI the menus list terminals only, exactly as before; `ORCA_TODO_KANSO_CLI=off` skips it and a path there picks one.
+
 ## [0.4.1] - 2026-12-07
 
 ### Added

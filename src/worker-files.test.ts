@@ -16,6 +16,10 @@ async function settledFiles(folder: string, want: string[]): Promise<string[]> {
   }
 }
 
+
+// These tests mock the host, so the worker must not reach a real Orca's CLI for its chats.
+process.env.ORCA_TODO_KANSO_CLI = 'off'
+
 let worker: TestWorker | undefined
 let dir: string | undefined
 afterEach(async () => {
@@ -76,7 +80,7 @@ test('send to session: lists running agents everywhere, pastes the hand-off (sho
     })
   })
   assert.deepEqual(await worker.request('agents.running'), [
-    { terminalId: 'term_1', agent: 'claude', title: 'Claude', state: 'waiting', workspaceId: 'wt1', workspace: 'web', branch: 'main' }
+    { terminalId: 'term_1', chatId: null, agent: 'claude', title: 'Claude', state: 'waiting', workspaceId: 'wt1', workspace: 'web', branch: 'main' }
   ])
   const a = (await worker.request('todos.add', { text: 'Fix login +web' })) as Todo
   await worker.request('todos.update', { id: a.id, description: 'Line one\nLine two' })
@@ -88,7 +92,7 @@ test('send to session: lists running agents everywhere, pastes the hand-off (sho
   assert.equal(sent.status, 'doing')
   assert.deepEqual(
     sent.sessions.map(({ at: _, ...s }) => s),
-    [{ workspaceId: 'wt1', workspace: 'web', branch: 'main', agent: 'claude', terminalId: 'term_1', sessionId: 's1', state: 'working' }]
+    [{ workspaceId: 'wt1', workspace: 'web', branch: 'main', agent: 'claude', terminalId: 'term_1', chatId: null, sessionId: 's1', state: 'working' }]
   )
   focused = []
   await worker.request('todos.send', { id: a.id, terminalId: 'term_1' })

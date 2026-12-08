@@ -2,6 +2,10 @@ import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 
 import type { Todo } from './model'
 import * as workerModule from './worker'
 
+
+// These tests mock the host, so the worker must not reach a real Orca's CLI for its chats.
+process.env.ORCA_TODO_KANSO_CLI = 'off'
+
 let worker: TestWorker | undefined
 afterEach(() => worker?.deactivate())
 

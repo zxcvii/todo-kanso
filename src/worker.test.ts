@@ -1,7 +1,13 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import type { Todo } from './model'
 import type { Note } from './notes'
 import * as workerModule from './worker'
+
+
+// These tests mock the host, so the worker must not reach a real Orca's CLI for its chats.
+process.env.ORCA_TODO_KANSO_CLI = 'off'
 
 let worker: TestWorker | undefined
 afterEach(() => worker?.deactivate())
@@ -143,7 +149,7 @@ test('starting an agent launches it with the to-do as its prompt, and its status
   assert.equal(started.status, 'doing')
   assert.deepEqual(
     started.sessions.map(({ at: _, ...s }) => s),
-    [{ workspaceId: 'wt1', workspace: 'web', branch: 'feat', agent: 'claude', terminalId: 'term_1', sessionId: null, state: 'working' }]
+    [{ workspaceId: 'wt1', workspace: 'web', branch: 'feat', agent: 'claude', terminalId: 'term_1', chatId: null, sessionId: null, state: 'working' }]
   )
 
   const writes = (): number => worker!.host.callsOf('storage.set').length
@@ -168,7 +174,7 @@ test('an agent already running claims a to-do; its workspace is found even under
   const claimed = (await worker.request('todos.claim', { id: a.id, workspace: 'wt1', terminal: 'term_9' })) as Todo
   assert.deepEqual(
     claimed.sessions.map(({ at: _, ...s }) => s),
-    [{ workspaceId: 'wt1', workspace: 'web', branch: 'feat', agent: 'codex', terminalId: 'term_9', sessionId: 's9', state: 'blocked' }]
+    [{ workspaceId: 'wt1', workspace: 'web', branch: 'feat', agent: 'codex', terminalId: 'term_9', chatId: null, sessionId: 's9', state: 'blocked' }]
   )
   const b = (await worker.request('todos.add', { text: 'B' })) as Todo
   const viaEnv = (await worker.request('todos.claim', { id: b.id, workspace: 'folder:e8b6', terminal: 'term_9', agent: 'omp' })) as Todo
@@ -195,7 +201,7 @@ test('a past session links, lists, opens by resuming, and unlinks', async () => 
     })
   })
   assert.deepEqual(await worker.request('sessions.recent', { workspaceId: 'wt1' }), [
-    { sessionId: 's5', agent: 'claude', title: 'Login bug', workspaceId: 'wt1', branch: 'feat', updatedAt: 5, running: false }
+    { sessionId: 's5', agent: 'claude', title: 'Login bug', workspaceId: 'wt1', branch: 'feat', updatedAt: 5, running: false, chat: false }
   ])
   assert.deepEqual(worker.host.callsOf('agent.listSessions'), [{ workspaceId: 'wt1', limit: 20 }])
   const a = (await worker.request('todos.add', { text: 'A' })) as Todo
@@ -299,4 +305,75 @@ test('the Guide opens once, on a fresh install only; an upgrade just sets the fl
     await worker.deactivate()
   }
   worker = undefined
+})
+
+test('send to a chat: Orca clients list them, the hand-off goes through the CLI, and the chat links', async () => {
+  const dir = await mkdtemp(`${tmpdir()}/kanso-chat-`)
+  const log = `${dir}/sent.txt`
+  const script = `${dir}/orca`
+  // A stand-in for `orca agent list` / `orca agent send`, which the worker reaches over execFile.
+  const agents = JSON.stringify({
+    ok: true,
+    result: {
+      agents: [
+        { orcaSessionId: 'chat_1', kind: 'chat', agent: 'opencode', state: 'working', worktreeId: 'wt1', workspace: 'web', title: 'Fix login chat', updatedAt: 7 }
+      ]
+    }
+  })
+  await writeFile(
+    script,
+    `#!/bin/sh
+if [ "$1" = agent ] && [ "$2" = list ]; then
+  printf '%s\\n' '${agents}'
+elif [ "$1" = agent ] && [ "$2" = send ]; then
+  printf '%s' "$4" > '${log}'
+  printf '%s\\n' '{"ok":true,"result":{"accepted":true}}'
+else
+  printf '%s\\n' '{"ok":true,"result":{}}'
+fi
+`
+  )
+  await chmod(script, 0o755)
+  process.env.ORCA_TODO_KANSO_CLI = script
+  try {
+    worker = await mountWorker(workerModule, {
+      host: mockHost({
+        results: {
+          'workspace.list': {
+            workspaces: [{ id: 'wt1', name: 'web', project: 'web', path: '/src/web', branch: 'feat', hostId: 'local', kind: 'worktree' }],
+            truncated: false
+          }
+        }
+      })
+    })
+    assert.deepEqual(await worker.request('agents.running'), [
+      { terminalId: null, chatId: 'chat_1', agent: 'opencode', title: 'Fix login chat', state: 'working', workspaceId: 'wt1', workspace: 'web', branch: 'feat' }
+    ])
+    const recent = (await worker.request('sessions.recent', { workspaceId: 'wt1' })) as { sessionId: string; chat: boolean; title: string }[]
+    assert.deepEqual(
+      recent.map((r) => [r.sessionId, r.chat, r.title]),
+      [['chat_1', true, 'Fix login chat']]
+    )
+
+    const a = (await worker.request('todos.add', { text: 'Fix login +web' })) as Todo
+    const sent = (await worker.request('todos.send', { id: a.id, chatId: 'chat_1' })) as Todo
+    assert.equal(await readFile(log, 'utf8'), 'Todo Kanso to-do WEB-1: Fix login')
+    assert.equal(sent.status, 'doing')
+    assert.deepEqual(
+      sent.sessions.map(({ at: _, ...s }) => s),
+      [{ workspaceId: 'wt1', workspace: 'web', branch: 'feat', agent: 'opencode', terminalId: null, chatId: 'chat_1', sessionId: null, state: 'working' }]
+    )
+    // The list still names it; the panel's own menu leaves out a linked chat.
+    assert.deepEqual((await worker.request('sessions.recent', { workspaceId: 'wt1' })) as unknown[], [
+      { sessionId: 'chat_1', agent: 'opencode', title: 'Fix login chat', workspaceId: 'wt1', branch: 'feat', updatedAt: 7, running: true, chat: true }
+    ])
+    await assert.rejects(
+      worker.request('todos.send', { id: a.id, chatId: 'chat_missing' }),
+      (e: unknown) => e instanceof Error && 'code' in e && e.code === 'invalid_params'
+    )
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    process.env.ORCA_TODO_KANSO_CLI = 'off'
+    await rm(dir, { recursive: true, force: true })
+  }
 })

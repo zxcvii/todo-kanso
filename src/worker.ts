@@ -58,6 +58,7 @@ import {
   type ProjectInfo
 } from './projects'
 import { readdir } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
 import { ensureFile, isMainCheckout, listMarkdown, readText, removeFile, scanTree, writeAtomic } from './filesync'
 import { rankFolders } from './folders'
 import { convertBrief, setupBrief } from './convert'
@@ -123,6 +124,14 @@ function textOf(input: unknown, name: string, hint: string): string {
   return value.trim()
 }
 
+/** The string, trimmed; undefined when it was not given at all; `invalid_params` when it is not a string. */
+function optionalText(input: unknown, name: string): string | undefined {
+  const value = fields(input)[name]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !value.trim()) throw invalid(`${name} must be a non-empty string`)
+  return value.trim()
+}
+
 /** Rejects with the host's code and a message that says what failed and why. */
 function hostFailed(what: string, error: unknown): Error {
   const code = (error as Partial<HostCallError>)?.code ?? 'action_failed'
@@ -159,6 +168,87 @@ export const GUIDE_SEEN_KEY = 'guide.seen'
 
 const newId = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** Orca's own CLI answers for what a plugin's host API cannot reach: chat (Chat UI) agents, which have no terminal. */
+const CLI_TIMEOUT_MS = 20000
+/** `null` once no candidate worked; `undefined` until one is tried. */
+let cliFile: string | null | undefined
+
+/** The plugin's environment may name a paired server; the to-dos belong to this Orca. */
+const cliEnv = (): Record<string, string | undefined> => {
+  const env: Record<string, string | undefined> = { ...process.env }
+  for (const name of ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']) delete env[name]
+  return env
+}
+
+/** `ORCA_TODO_KANSO_CLI=off` turns the bridge off; a path there names a CLI to run instead. */
+const cliOff = (): boolean => {
+  const value = process.env.ORCA_TODO_KANSO_CLI ?? ''
+  return value !== '' && /^(?:0|false|no|off)$/i.test(value)
+}
+const cliConfigured = (): string | undefined => {
+  const value = process.env.ORCA_TODO_KANSO_CLI ?? ''
+  return value === '' || /^(?:0|false|no|off)$/i.test(value) ? undefined : value
+}
+
+function cliCandidates(): string[] {
+  const bin = process.platform === 'win32' ? 'orca.cmd' : 'orca'
+  const binDir = process.env.ORCA_CLI_BIN_DIR?.replace(/[\\/]+$/, '')
+  const app = process.execPath.replace(/[\\/](MacOS|Helpers)[\\/][^\\/]+$/, '')
+  const found = [cliConfigured() ?? '', binDir ? `${binDir}/${bin}` : '', `${app}/Resources/bin/${bin}`, bin]
+  return [...new Set(found.filter(Boolean))]
+}
+
+const missingBinary = (error: unknown): boolean =>
+  (error as { code?: string } | null)?.code === 'ENOENT' || /not found|ENOENT/i.test(message(error))
+
+type CliReply = { ok?: boolean; result?: unknown; error?: { code?: string; message?: string } }
+
+/** Runs `orca … --json` and resolves the reply; rejects when no Orca CLI can be run. */
+function cli(args: readonly string[]): Promise<CliReply> {
+  const run = (file: string): Promise<CliReply> =>
+    new Promise((resolve, reject) => {
+      execFile(file, [...args, '--json'], { timeout: CLI_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: cliEnv() }, (error, stdout) => {
+        // The CLI prints its JSON reply (also for a refusal) and exits 0; a spawn failure prints nothing.
+        if (!stdout) return reject(error ?? new Error('no output'))
+        try {
+          resolve(JSON.parse(stdout) as CliReply)
+        } catch {
+          reject(error ?? new Error('the Orca CLI printed no JSON'))
+        }
+      })
+    })
+  const attempt = (files: readonly string[], index: number): Promise<CliReply> => {
+    if (index >= files.length) {
+      cliFile = null
+      return Promise.reject(new Error('the Orca CLI was not found'))
+    }
+    return run(files[index]).then(
+      (reply) => {
+        cliFile = files[index]
+        return reply
+      },
+      (error: unknown) => (missingBinary(error) ? attempt(files, index + 1) : Promise.reject(error))
+    )
+  }
+  if (cliOff()) return Promise.reject(new Error('the Orca CLI bridge is turned off (ORCA_TODO_KANSO_CLI)'))
+  if (cliConfigured() !== undefined) return run(cliConfigured() as string)
+  if (cliFile === null) return Promise.reject(new Error('the Orca CLI was not found'))
+  if (cliFile !== undefined) return run(cliFile)
+  return attempt(cliCandidates(), 0)
+}
+
+/** The `result` of a CLI reply, or a refusal as an error with the host's code. */
+async function cliResult(args: readonly string[], what: string): Promise<unknown> {
+  const reply = await cli(args).catch((error: unknown) => {
+    throw Object.assign(new Error(`Could not ${what}: ${message(error)}`), { code: 'unavailable' })
+  })
+  if (reply.ok === false) {
+    const code = reply.error?.code === 'agent_unknown' ? 'invalid_params' : 'action_failed'
+    throw Object.assign(new Error(reply.error?.message ?? `Could not ${what}`), { code })
+  }
+  return reply.result
+}
 
 let stopFiles: (() => Promise<void>) | undefined
 
@@ -521,6 +611,67 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { todos: linked.todos, result: linked.todo }
     })
 
+
+  type Chat = {
+    chatId: string
+    agent: string | null
+    title: string | null
+    state: AgentState
+    workspaceId: string
+    workspace: string
+    branch: string | null
+    updatedAt: number
+  }
+  const CHATS_MS = 4000
+  /** `key`: the CLI setting the list was read under, so changing it never serves a stale list. */
+  let chats: { at: number; key: string; list: Chat[] } | null = null
+  let chatsDown: { until: number; key: string } | null = null
+
+  /**
+   * Orca's chat agents, which have no terminal and so are missing from `agents.list`: `orca agent list`
+   * names each one with the id `agent send` takes. A missing CLI leaves them out, never fails the caller.
+   */
+  const chatAgents = async (): Promise<Chat[]> => {
+    const key = process.env.ORCA_TODO_KANSO_CLI ?? ''
+    if (chatsDown && chatsDown.key === key && Date.now() < chatsDown.until) return []
+    if (chats && chats.key === key && Date.now() - chats.at < CHATS_MS) return chats.list
+    const result = (await cliResult(['agent', 'list'], 'list the agents').catch((error: unknown) => {
+      chatsDown = { until: Date.now() + 60_000, key }
+      orca.log(`Chat agents are left out: ${message(error)}`)
+      return null
+    })) as { agents?: unknown } | null
+    const rows = result && Array.isArray(result.agents) ? result.agents : []
+    const known = await workspaces().catch(() => [])
+    const list = rows.flatMap((row): Chat[] => {
+      const r = fields(row)
+      if (r.kind !== 'chat' || typeof r.orcaSessionId !== 'string' || !r.orcaSessionId) return []
+      const workspaceId = typeof r.worktreeId === 'string' ? r.worktreeId : ''
+      if (!workspaceId) return []
+      const w = known.find((k) => k.id === workspaceId)
+      const state: AgentState = r.state === 'working' || r.state === 'blocked' || r.state === 'waiting' ? r.state : 'done'
+      return [
+        {
+          chatId: r.orcaSessionId,
+          agent: typeof r.agent === 'string' && r.agent ? r.agent : null,
+          title: typeof r.title === 'string' ? r.title : null,
+          state,
+          workspaceId,
+          workspace: w?.name ?? (typeof r.workspace === 'string' && r.workspace ? r.workspace : workspaceId),
+          branch: w?.branch ?? null,
+          updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : Date.now()
+        }
+      ]
+    })
+    chats = { at: Date.now(), key, list }
+    return list
+  }
+
+  /** Posts `text` into a chat as a person's message would, and returns once the chat has taken it. */
+  const sendToChat = async (chat: Chat, text: string): Promise<void> => {
+    await cliResult(['agent', 'send', chat.chatId, text], `send the to-do to the ${chat.agent ?? 'agent'} chat`)
+    chats = null
+  }
+
   // `focused` is the focused workspace's `workspace.list` id.
   orca.panels.handle('workspaces.list', async () => {
     const [list, context] = await Promise.all([
@@ -550,19 +701,34 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (workspaceId !== undefined && (typeof workspaceId !== 'string' || !workspaceId)) {
       throw invalid('workspaceId must be a workspace id from workspaces.list')
     }
-    const { sessions } = await host(
-      'list past agent sessions',
-      orca.host.call('agent.listSessions', { ...(workspaceId ? { workspaceId } : {}), limit: 20 })
-    )
-    return sessions.map((s) => ({
+    const [{ sessions }, chatsHere] = await Promise.all([
+      host('list past agent sessions', orca.host.call('agent.listSessions', { ...(workspaceId ? { workspaceId } : {}), limit: 20 })),
+      chatAgents()
+    ])
+    const past = sessions.map((s) => ({
       sessionId: s.sessionId,
       agent: s.agent,
       title: s.title,
       workspaceId: s.workspaceId,
       branch: s.branch,
       updatedAt: s.updatedAt,
-      running: s.running
+      running: s.running,
+      chat: false
     }))
+    // Chats are not in Agent Session History: their id is Orca's own, and `chat` says which list they came from.
+    const chatsPast = chatsHere
+      .filter((c) => !workspaceId || c.workspaceId === workspaceId)
+      .map((c) => ({
+        sessionId: c.chatId,
+        agent: c.agent ?? '',
+        title: c.title ?? '',
+        workspaceId: c.workspaceId,
+        branch: c.branch,
+        updatedAt: c.updatedAt,
+        running: c.state === 'working',
+        chat: true
+      }))
+    return [...past, ...chatsPast].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20)
   })
 
   orca.panels.handle('todos.start', async (input) => {
@@ -576,7 +742,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       `start ${agent} in ${workspace.name}`,
       orca.host.call('agent.launch', { workspaceId, agent, prompt: agentPrompt(todo) })
     )
-    return link(id, { workspaceId, workspace: workspace.name, branch: workspace.branch, agent, terminalId, sessionId: null, state: 'working' })
+    return link(id, { workspaceId, workspace: workspace.name, branch: workspace.branch, agent, terminalId, chatId: null, sessionId: null, state: 'working' })
   })
 
   // For an agent already running in Orca: it passes its ORCA_WORKSPACE_ID and ORCA_TERMINAL_HANDLE.
@@ -609,6 +775,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       branch: workspace?.branch ?? null,
       agent: (typeof agent === 'string' && agent.trim()) || running?.agent || null,
       terminalId,
+      chatId: null,
       sessionId: running?.sessionId ?? null,
       state: running?.state ?? 'working'
     })
@@ -618,6 +785,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     const id = idOf(input)
     const sessionId = textOf(input, 'sessionId', 'a session id from sessions.recent')
     await todoOf(id)
+    // A chat's id is Orca's own, and it has no agent session to resume: link it as the chat it is.
+    const chat = (await chatAgents()).find((c) => c.chatId === sessionId)
+    if (chat) {
+      return link(id, {
+        workspaceId: chat.workspaceId,
+        workspace: chat.workspace,
+        branch: chat.branch,
+        agent: chat.agent,
+        terminalId: null,
+        chatId: chat.chatId,
+        sessionId: null,
+        state: null
+      })
+    }
     const { sessions } = await host('list past agent sessions', orca.host.call('agent.listSessions', { limit: 200 }))
     const past = sessions.find((s) => s.sessionId === sessionId)
     if (!past) throw invalid(`no past session with id ${sessionId}; pick one from sessions.recent`)
@@ -629,6 +810,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       branch: workspace?.branch ?? past.branch,
       agent: past.agent,
       terminalId: null,
+      chatId: null,
       sessionId,
       state: null
     })
@@ -1057,7 +1239,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   type Running = {
-    terminalId: string
+    terminalId: string | null
+    chatId: string | null
     agent: string | null
     title: string | null
     state: AgentState
@@ -1066,25 +1249,50 @@ export default function activate(orca: OrcaWorkerApi): void {
     branch: string | null
     sessionId: string | null
   }
-  /** Agents with a terminal in every workspace; a workspace that cannot be listed is skipped. */
+  /** Agents with a terminal in every workspace, then Orca's chats; a workspace that cannot be listed is skipped. */
   const runningAgents = async (): Promise<Running[]> => {
     const found = await Promise.all(
       (await workspaces()).map(async (w) => {
         const { agents } = await orca.host.call('agents.list', { workspaceId: w.id }).catch(() => ({ agents: [] }))
         return agents.flatMap((a): Running[] =>
           a.terminalId
-            ? [{ terminalId: a.terminalId, agent: a.agent, title: a.title, state: a.state, workspaceId: w.id, workspace: w.name, branch: w.branch, sessionId: a.sessionId ?? null }]
+            ? [
+                {
+                  terminalId: a.terminalId,
+                  chatId: null,
+                  agent: a.agent,
+                  title: a.title,
+                  state: a.state,
+                  workspaceId: w.id,
+                  workspace: w.name,
+                  branch: w.branch,
+                  sessionId: a.sessionId ?? null
+                }
+              ]
             : []
         )
       })
     )
-    return found.flat()
+    const chats = (await chatAgents()).map(
+      (c): Running => ({
+        terminalId: null,
+        chatId: c.chatId,
+        agent: c.agent,
+        title: c.title,
+        state: c.state,
+        workspaceId: c.workspaceId,
+        workspace: c.workspace,
+        branch: c.branch,
+        sessionId: null
+      })
+    )
+    return [...found.flat(), ...chats]
   }
 
   orca.panels.handle('agents.running', async () => (await runningAgents()).map(({ sessionId: _, ...agent }) => agent))
 
   /** Pastes `text` into the agent's terminal and submits it; Orca types only into the focused workspace's terminals, so another workspace's agent is shown first. */
-  const pasteInto = async (agent: Running, text: string, what: string): Promise<void> => {
+  const pasteInto = async (agent: Running & { terminalId: string }, text: string, what: string): Promise<void> => {
     const context = await orca.host.call('workspace.readContext').catch(() => null)
     if (!context?.terminals.some((t) => t.id === agent.terminalId)) {
       await orca.host.call('terminal.focus', { terminalId: agent.terminalId }).catch(() => undefined)
@@ -1102,17 +1310,33 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  const agentIn = async (terminalId: string): Promise<Running> => {
+  const agentIn = async (terminalId: string): Promise<Running & { terminalId: string }> => {
     const agent = (await runningAgents()).find((a) => a.terminalId === terminalId)
-    if (!agent) throw invalid(`no agent runs in terminal ${terminalId}; pick one from agents.running`)
-    return agent
+    if (!agent?.terminalId) throw invalid(`no agent runs in terminal ${terminalId}; pick one from agents.running`)
+    return { ...agent, terminalId: agent.terminalId }
   }
 
-  // Pastes the hand-off into an agent already running in a terminal, submits it, then links that session.
+  // Posts the hand-off into an agent already running — a chat through Orca's CLI, a terminal by paste — then links that session.
   orca.panels.handle('todos.send', async (input) => {
     const id = idOf(input)
-    const terminalId = textOf(input, 'terminalId', 'a terminal id from agents.running')
     const todo = await todoOf(id)
+    const chatId = optionalText(input, 'chatId')
+    if (chatId !== undefined) {
+      const chat = (await chatAgents()).find((c) => c.chatId === chatId)
+      if (!chat) throw invalid(`no chat with id ${chatId}; pick one from agents.running`)
+      await sendToChat(chat, handoffText(todo, await fileOf(todo), await load()))
+      return link(id, {
+        workspaceId: chat.workspaceId,
+        workspace: chat.workspace,
+        branch: chat.branch,
+        agent: chat.agent,
+        terminalId: null,
+        chatId,
+        sessionId: null,
+        state: 'working'
+      })
+    }
+    const terminalId = textOf(input, 'terminalId', 'a terminal id from agents.running, or pass chatId')
     const agent = await agentIn(terminalId)
     await pasteInto(agent, asPaste(handoffText(todo, await fileOf(todo), await load())), 'the to-do')
     return link(id, {
@@ -1121,6 +1345,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       branch: agent.branch,
       agent: agent.agent,
       terminalId,
+      chatId: null,
       sessionId: agent.sessionId,
       state: 'working'
     })

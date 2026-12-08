@@ -42,6 +42,9 @@ export type Session = {
   /** `claude`, `codex`, `omp`, … */
   agent: string | null
   terminalId: string | null
+  /** Orca's own id for a chat (Chat UI) agent, which has no terminal. */
+  chatId: string | null
+  /** The agent's own session id, which `agent.resume` takes; null for a chat. */
   sessionId: string | null
   state: AgentState | null
   /** Last change. */
@@ -50,7 +53,7 @@ export type Session = {
 
 export const SESSIONS_MAX = 10
 
-export const sessionKey = (s: Session): string => s.terminalId ?? s.sessionId ?? s.workspaceId
+export const sessionKey = (s: Session): string => s.terminalId ?? s.chatId ?? s.sessionId ?? s.workspaceId
 
 /** Only the worker writes this key. */
 export const STORAGE_KEY = 'todos'
@@ -298,10 +301,11 @@ export function moveTodo(
   return { todos: moved.todos.map((t) => (t.id === id ? todo : t)), todo }
 }
 
-const sameSession = (a: Pick<Session, 'terminalId' | 'sessionId' | 'workspaceId'>, b: Session): boolean =>
+const sameSession = (a: Pick<Session, 'terminalId' | 'chatId' | 'sessionId' | 'workspaceId'>, b: Session): boolean =>
   (a.terminalId !== null && a.terminalId === b.terminalId) ||
+  (a.chatId !== null && a.chatId === b.chatId) ||
   (a.sessionId !== null && a.sessionId === b.sessionId) ||
-  (a.terminalId === null && a.sessionId === null && b.terminalId === null && b.sessionId === null && a.workspaceId === b.workspaceId)
+  (a.terminalId === null && a.chatId === null && a.sessionId === null && b.terminalId === null && b.chatId === null && b.sessionId === null && a.workspaceId === b.workspaceId)
 
 /** Puts `session` first, replacing records of the same terminal or session; a working agent starts the to-do. */
 export function linkSession(
@@ -316,6 +320,7 @@ export function linkSession(
   const linked: Session = {
     ...session,
     terminalId: session.terminalId ?? same.find((s) => s.terminalId)?.terminalId ?? null,
+    chatId: session.chatId ?? same.find((s) => s.chatId)?.chatId ?? null,
     sessionId: session.sessionId ?? same.find((s) => s.sessionId)?.sessionId ?? null,
     at: now
   }
@@ -696,6 +701,7 @@ function parseSessions(value: unknown): Session[] {
           branch: stringOrNull(r.branch),
           agent: stringOrNull(r.agent),
           terminalId: stringOrNull(r.terminalId),
+          chatId: stringOrNull(r.chatId),
           sessionId: stringOrNull(r.sessionId),
           state: isAgentState(r.state) ? r.state : null,
           at: typeof r.at === 'number' && Number.isFinite(r.at) ? r.at : 0

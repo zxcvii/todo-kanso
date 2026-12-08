@@ -798,9 +798,9 @@ export const connectProjectItems = (projects: readonly Project[]): MenuItem[] =>
   { value: NEW_PROJECT, label: 'New project…', mark: PLUS_ICON, divider: true }
 ]
 
-/** Let an agent set it up: the running agents, then Copy prompt. */
+/** Let an agent set it up: the running agents with a terminal, then Copy prompt. */
 export const connectAgentItems = (running: readonly RunningAgent[]): MenuItem[] => [
-  ...runningItems(running),
+  ...terminalItems(running),
   { value: COPY_PROMPT, label: 'Copy prompt', mark: COPY, divider: true }
 ]
 
@@ -972,7 +972,7 @@ export function projectStatusHtml(p: ProjectInfo, c: ConvertView | null, imp: Im
   const send = menuHtml(
     CONVERT_MENU,
     `${SEND_ICON}${c.sending ? 'Sending…' : 'Send to agent'}`,
-    runningItems(c.running ?? []),
+    terminalItems(c.running ?? []),
     '',
     c.active !== null,
     c.active ?? -1,
@@ -1069,9 +1069,17 @@ export function detailsDatesHtml(todo: Todo, now: number): string {
 }
 
 export type WorkspaceOption = { id: string; name: string; branch: string | null }
-export type PastSession = { sessionId: string; agent: string; title: string; updatedAt: number; running: boolean }
-/** An agent with a terminal, from `agents.running`. */
-export type RunningAgent = { terminalId: string; agent: string | null; title: string | null; state: AgentState; workspace: string; branch: string | null }
+export type PastSession = { sessionId: string; agent: string; title: string; updatedAt: number; running: boolean; chat?: boolean }
+/** An agent already running in Orca: one with a terminal, or one open as a chat (`chatId`), from `agents.running`. */
+export type RunningAgent = {
+  terminalId: string | null
+  chatId?: string | null
+  agent: string | null
+  title: string | null
+  state: AgentState
+  workspace: string
+  branch: string | null
+}
 /** What the last send said; `leaving` while it fades out. */
 export type SendNote = { text: string; error: boolean; leaving: boolean }
 
@@ -1097,21 +1105,31 @@ export const agentItems = (): MenuItem[] => AGENTS.map((a) => ({ value: a, label
 /** Past sessions not linked yet. */
 export const recentItems = (todo: Todo, recent: readonly PastSession[], now: number): MenuItem[] =>
   recent
-    .filter((r) => !todo.sessions.some((s) => s.sessionId === r.sessionId))
+    .filter((r) => !todo.sessions.some((s) => s.sessionId === r.sessionId || (r.chat === true && s.chatId === r.sessionId)))
     .map((r) => ({
       value: r.sessionId,
       label: r.title.trim() || 'Untitled session',
-      hint: `${agentName(r.agent)} · ${r.running ? 'running' : ago(r.updatedAt, now)}`
+      hint: `${agentName(r.agent)} · ${r.chat === true ? 'chat · ' : ''}${r.running ? 'running' : ago(r.updatedAt, now)}`
     }))
 
-/** Each running agent by name, where it runs and its live state. */
+/** Each running agent — a chat by its title, a terminal agent by name — where it runs and its live state. */
 export const runningItems = (running: readonly RunningAgent[]): MenuItem[] =>
-  running.map((a) => ({
-    value: a.terminalId,
-    label: agentName(a.agent),
-    hint: whereOf(a),
-    mark: `<span class="agent-dot is-${esc(a.state)}"></span>`
-  }))
+  running.flatMap((a) => {
+    const value = a.chatId ?? a.terminalId
+    if (!value) return []
+    const chat = Boolean(a.chatId)
+    return [
+      {
+        value,
+        label: chat ? a.title?.trim() || agentName(a.agent) : agentName(a.agent),
+        hint: chat ? `${agentName(a.agent)} · ${whereOf(a)}` : whereOf(a),
+        mark: `<span class="agent-dot is-${esc(a.state)}"></span>`
+      }
+    ]
+  })
+
+/** Only agents a terminal can be typed into (`projects.convert`, `projects.setup`). */
+export const terminalItems = (running: readonly RunningAgent[]): MenuItem[] => runningItems(running.filter((a) => a.terminalId))
 
 const PLAY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.8v8.4L12 8z"/></svg>'
 const LINK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.8-.8"/></svg>'
@@ -1155,8 +1173,8 @@ export function detailsAgentHtml(todo: Todo, p: AgentPanel, now: number): string
     open('send-session'),
     active('send-session'),
     'send-pick',
-    'Send to a running agent',
-    p.running === null ? 'Loading…' : 'No agents running'
+    'Send to a running agent or chat',
+    p.running === null ? 'Loading…' : 'No agents or chats running'
   )
   const copy = copyButton('copy-handoff', 'text-btn copy-handoff', 'Copy the to-do for an agent', `${COPY}Copy for agent`, p.copied)
   const note = p.note

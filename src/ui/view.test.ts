@@ -412,6 +412,7 @@ const session = (over: Partial<Session>): Session => ({
   branch: 'feat/login',
   agent: 'claude',
   terminalId: 'term_1',
+  chatId: null,
   sessionId: null,
   state: 'working',
   at: 0,
@@ -507,7 +508,7 @@ test('details: Send to session lists running agents with their state and place; 
   assert.deepEqual(picks(open), ['send-session:term_1', 'send-session:term_2'])
   assert.match(open, /<span class="agent-dot is-working"><\/span><\/span><span class="menu-label">Claude<\/span><span class="menu-hint">web · feat\/login<\/span>/)
   assert.match(open, /<span class="agent-dot is-waiting"><\/span><\/span><span class="menu-label">Codex<\/span><span class="menu-hint">api<\/span>/)
-  assert.match(detailsAgentHtml(t, panel({ running: [], menu: { name: 'send-session', active: -1 } }), 0), /<div class="menu-empty">No agents running<\/div>/)
+  assert.match(detailsAgentHtml(t, panel({ running: [], menu: { name: 'send-session', active: -1 } }), 0), /<div class="menu-empty">No agents or chats running<\/div>/)
   assert.match(detailsAgentHtml(t, panel({ menu: { name: 'send-session', active: -1 } }), 0), /<div class="menu-empty">Loading…<\/div>/)
   assert.match(detailsAgentHtml(t, panel({ sending: true }), 0), /Sending…<\/span>/)
 
